@@ -91,7 +91,7 @@ try {
                 reolink::refreshNFO($eqLogic->getId(), true);
               }
             }
-            if ($matchedAny && $multiChannel && !$hasExplicitOnline) {
+            if ($matchedAny && !$hasExplicitOnline) {
               $eqLogic->checkAndUpdateCmd('ChannelOnline', 1);
             }
         }
@@ -159,9 +159,7 @@ try {
             $needAiPoll = (!$isBaichuanPush && $camera_AI == "Oui" && $result['message'] == "motion");
             $needMdPoll = (!$isBaichuanPush && $multiChannel && $eventChannel === null && $result['message'] == "motion");
             if (!$needAiPoll && !$needMdPoll) {
-              if ($multiChannel) {
-                $eqLogic->checkAndUpdateCmd('ChannelOnline', 1);
-              }
+              $eqLogic->checkAndUpdateCmd('ChannelOnline', 1);
               continue;
             }
             if ($eqLogic->isStandalonePrivacyBlocking() || reolink::isEquipmentHostInCooldown($eqLogic)) {
@@ -194,9 +192,7 @@ try {
                 }
               }
             }
-            if ($multiChannel) {
-              $eqLogic->checkAndUpdateCmd('ChannelOnline', ($needMdPoll ? ($mdOk ? 1 : 0) : 1));
-            }
+            $eqLogic->checkAndUpdateCmd('ChannelOnline', ($needMdPoll ? ($mdOk ? 1 : 0) : 1));
         }
     } elseif (isset($result['message']) && $result['message'] == "subscription") {
         $subIp = trim(strval($result['ip'] ?? ''));
@@ -211,8 +207,11 @@ try {
           } else {
             log::add('reolink', 'warning', 'Souscription événements indisponible (1er échec, nouvel essai au prochain cron10) sur ' . $subIp . ' : ' . ($result['details'] ?? ''));
           }
-        } elseif ($subIp !== '' && intval(cache::byKey($cacheKey)->getValue(0)) > 0) {
-          cache::set($cacheKey, 0);
+        } elseif ($subIp !== '') {
+          if (intval(cache::byKey($cacheKey)->getValue(0)) > 0) {
+            cache::set($cacheKey, 0);
+          }
+          reolink::syncStandaloneIpOnline($subIp, 1);
         }
     } else {
         log::add('reolink', 'error', 'unknown message received from daemon');
