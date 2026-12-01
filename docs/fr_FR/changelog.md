@@ -4,6 +4,11 @@
 >
 >Pour rappel s'il n'y a pas d'information sur la mise à jour, c'est que celle-ci concerne uniquement de la mise à jour de documentation, de traduction ou de texte.
 
+# 01/12/2026
+
+- Compatibilité des dépendances Python 3.9 sous Debian 11 / Jeedom Smart (#152142, #152158) : sélection automatique de `requests~=2.32.5` et `urllib3~=2.6.3` sur `Python < 3.10` (tout en conservant `requests~=2.34.0` et `urllib3~=2.8.0` sur `Python >= 3.10`) afin de corriger l'erreur d'installation des dépendances sur Python 3.9.2
+- Fiabilité de l'indicateur **Caméras en ligne** dans **Analyse → Santé** (#152142) : remise à `1` automatique de `ChannelOnline` sur les caméras autonomes (y compris lorsque l'auto-actualisation cron est désactivée ou que l'équipement ne sert qu'aux actions de scénario) lors d'un clic sur **Tester la connexion**, d'un **Rafraîchir**, d'une commande d'action réussie, d'un événement ONVIF/Baichuan ou du contrôle périodique de souscription du démon (`cron10`)
+
 # 27/11/2026
 
 - Fiabilité des actions de scénario (`SetAutoFocus`, PTZ…) & découverte sur caméras anciennes (#152142) : les commandes d'action ne sont plus bloquées à tort par une mise en pause issue d'un cron précédent (`>= 10 s`, tout en restant protégées contre les rafales sur caméra éteinte), la découverte des commandes découpe les lots par `4` hors batterie et s'interrompt proprement sur coupure réseau sans erreurs `non loggué` en cascade ni suppression de commandes existantes, l'erreur `Caméra injoignable ou connexion impossible` indique désormais la cause précise même en log `Defaut`, et l'authentification `Login` supporte tous les caractères spéciaux dans les mots de passe

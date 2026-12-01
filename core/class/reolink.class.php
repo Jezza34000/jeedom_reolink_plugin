@@ -856,6 +856,28 @@ class reolink extends eqLogic {
     }
   }
 
+  public static function syncStandaloneIpOnline($ipOrHost, $online) {
+    $raw = trim(strval($ipOrHost));
+    if ($raw === '') {
+      return;
+    }
+    $targetIp = filter_var($raw, FILTER_VALIDATE_IP) ? $raw : gethostbyname($raw);
+    $val = $online ? 1 : 0;
+    foreach (eqLogic::byType('reolink', true) as $eq) {
+      if (!$eq->isStandaloneCamera()) {
+        continue;
+      }
+      $eqHost = trim(strval($eq->getConfiguration('adresseip', '')));
+      if ($eqHost === '') {
+        continue;
+      }
+      $eqIp = filter_var($eqHost, FILTER_VALIDATE_IP) ? $eqHost : gethostbyname($eqHost);
+      if ($eqHost === $raw || $eqIp === $targetIp) {
+        $eq->checkAndUpdateCmd('ChannelOnline', $val);
+      }
+    }
+  }
+
   public static function TryConnect($id) {
     $camera = reolink::byId($id, 'reolink');
     if (!is_object($camera)) {
@@ -863,6 +885,10 @@ class reolink extends eqLogic {
     }
     $reolinkConn = reolink::getReolinkConnection($id);
     if (!is_object($reolinkConn) || $reolinkConn->is_loggedin != true) {
+      $loginBusy = is_object($reolinkConn) && method_exists($reolinkConn, 'isLoginBusy') && $reolinkConn->isLoginBusy();
+      if (!$loginBusy && !$camera->isNvrParent()) {
+        $camera->checkAndUpdateCmd('ChannelOnline', 0);
+      }
       log::add('reolink', 'error', 'Connection à la caméra NOK');
       return false;
     }
@@ -879,6 +905,9 @@ class reolink extends eqLogic {
       }
     }
     if (!is_array($devInfo)) {
+      if (!$camera->isNvrParent()) {
+        $camera->checkAndUpdateCmd('ChannelOnline', 0);
+      }
       log::add('reolink', 'error', 'Connection OK mais GetDevInfo indisponible');
       return false;
     }
@@ -907,9 +936,13 @@ class reolink extends eqLogic {
         }
       }
       if (!$chFound || !$chAlive) {
+        $camera->checkAndUpdateCmd('ChannelOnline', 0);
         log::add('reolink', 'error', 'Connexion au NVR OK mais canal ' . $ch . ' hors ligne ou inexistant');
         return false;
       }
+      $camera->checkAndUpdateCmd('ChannelOnline', 1);
+    } elseif (!$isMultiHost) {
+      self::syncStandaloneIpOnline($camera->getConfiguration('adresseip', ''), 1);
     }
 
     log::add('reolink', 'info', 'Connection à la caméra réussie');
@@ -2066,7 +2099,8 @@ class reolink extends eqLogic {
     $cmdget = NULL;
 
     if (!is_object($camcnx) || $camcnx->is_loggedin == false) {
-      if (!$camcmd->isNvrParent()) {
+      $loginBusy = is_object($camcnx) && method_exists($camcnx, 'isLoginBusy') && $camcnx->isLoginBusy();
+      if (!$loginBusy && !$camcmd->isNvrParent()) {
         $camcmd->checkAndUpdateCmd('ChannelOnline', 0);
       }
       return false;
@@ -2213,6 +2247,31 @@ class reolink extends eqLogic {
     }
 
     if (empty($cmdarr)) {
+      if ($camcmd->isStandaloneCamera() && $camcnx->is_loggedin) {
+        $devRes = $camcnx->SendCMD('[{"cmd":"GetDevInfo"}]');
+        $devData = is_array($devRes) ? $devRes : $camcnx->lastResponseData;
+        if (is_array($devData) && isset($devData[0]['value']['DevInfo'])) {
+          self::syncStandaloneIpOnline($camcmd->getConfiguration('adresseip', ''), 1);
+        } elseif (method_exists($camcnx, 'hasTransportFailed') && $camcnx->hasTransportFailed()) {
+          $camcmd->checkAndUpdateCmd('ChannelOnline', 0);
+        }
+      } elseif ($camcmd->isChannelChild() && !$isBatteryCam && $camcnx->is_loggedin) {
+        $stRes = $camcnx->SendCMD('[{"cmd":"GetChannelstatus","action":0,"param":{}}]');
+        $stData = is_array($stRes) ? $stRes : $camcnx->lastResponseData;
+        if (is_array($stData)) {
+          foreach ($stData as $stItem) {
+            if (!in_array($stItem['cmd'] ?? '', array('GetChannelstatus', 'GetChannelStatus'), true)) {
+              continue;
+            }
+            foreach (($stItem['value']['status'] ?? array()) as $stEntry) {
+              if (is_array($stEntry) && intval($stEntry['channel'] ?? -1) === intval($channel)) {
+                $camcmd->checkAndUpdateCmd('ChannelOnline', intval($stEntry['online'] ?? 1) === 1 ? 1 : 0);
+                break 2;
+              }
+            }
+          }
+        }
+      }
       $camcnx->batteryChannelMode = false;
       return;
     }
@@ -2684,12 +2743,16 @@ class reolink extends eqLogic {
       }
       if ($mdSeen) {
         $anyMdSeen = true;
-        $camcmd->checkAndUpdateCmd('ChannelOnline', $mdOk ? 1 : 0);
+        $onlineVal = $camcmd->isStandaloneCamera() ? ($mdOk || $channelAlive) : $mdOk;
+        $camcmd->checkAndUpdateCmd('ChannelOnline', $onlineVal ? 1 : 0);
       }
     } #END foreach
 
     if (!$camcmd->isNvrParent() && !$anyMdSeen && !$channelStatusSeen) {
       $camcmd->checkAndUpdateCmd('ChannelOnline', $anyAlive ? 1 : 0);
+    }
+    if ($camcmd->isStandaloneCamera() && $anyAlive) {
+      self::syncStandaloneIpOnline($camcmd->getConfiguration('adresseip', ''), 1);
     }
 
     $camcnx->batteryChannelMode = false;
@@ -5082,6 +5145,13 @@ class reolinkCmd extends cmd {
             }
             if ($ok) {
               log::add('reolink', 'debug', 'OK > Action réalisé avec succès sur la caméra');
+              if ($actionAPI !== 'Reboot' && is_object($eqLogic) && !$eqLogic->isNvrParent()) {
+                if ($eqLogic->isStandaloneCamera()) {
+                  reolink::syncStandaloneIpOnline($eqLogic->getConfiguration('adresseip', ''), 1);
+                } else {
+                  $eqLogic->checkAndUpdateCmd('ChannelOnline', 1);
+                }
+              }
 
               if (!empty($linkedvalue) && $effectiveVal !== null && reolink::isZoomFocusLatest($zfCtx)) {
                 $camcmd = reolink::byId($EqId, 'reolink');
