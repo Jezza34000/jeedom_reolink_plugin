@@ -4,6 +4,10 @@
 >
 >Pour rappel s'il n'y a pas d'information sur la mise à jour, c'est que celle-ci concerne uniquement de la mise à jour de documentation, de traduction ou de texte.
 
+# 23/12/2026
+
+- Correction de **Synchroniser les caméras du NVR** (#152626) : la création des équipements canaux n'échoue plus avec `Call to undefined method eqLogic::byObjectIdEqLogicName()`
+
 # 01/12/2026
 
 - Compatibilité des dépendances Python 3.9 sous Debian 11 / Jeedom Smart (#152142, #152158) : sélection automatique de `requests~=2.32.5` et `urllib3~=2.6.3` sur `Python < 3.10` (tout en conservant `requests~=2.34.0` et `urllib3~=2.8.0` sur `Python >= 3.10`) afin de corriger l'erreur d'installation des dépendances sur Python 3.9.2

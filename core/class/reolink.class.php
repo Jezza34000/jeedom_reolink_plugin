@@ -1690,6 +1690,16 @@ class reolink extends eqLogic {
     $existing = 0;
     $createdIds = array();
     $objId = $nvr->getObject_id();
+    $lookupObjectId = ($objId === '' || $objId === null || intval($objId) <= 0) ? null : $objId;
+    $takenNames = array();
+    $existingInObject = eqLogic::byObjectId($lookupObjectId, false);
+    if (is_array($existingInObject)) {
+      foreach ($existingInObject as $existingEq) {
+        if (is_object($existingEq)) {
+          $takenNames[$existingEq->getName()] = true;
+        }
+      }
+    }
     $autoRefresh = trim(strval($nvr->getConfiguration('autorefresh', '')));
     if ($autoRefresh === '') {
       $autoRefresh = '*/15 * * * *';
@@ -1706,10 +1716,11 @@ class reolink extends eqLogic {
       }
       $candidateName = $baseName;
       $suffix = 1;
-      while (is_object(eqLogic::byObjectIdEqLogicName($objId, $candidateName))) {
+      while (isset($takenNames[$candidateName])) {
         $candidateName = $baseName . ' (' . ($suffix === 1 ? ('ch' . $ch) : ('ch' . $ch . '_' . $suffix)) . ')';
         $suffix++;
       }
+      $takenNames[$candidateName] = true;
 
       $child = new reolink();
       $child->setEqType_name('reolink');
