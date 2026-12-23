@@ -1,5 +1,9 @@
 # Change log
 
+23/12/2026
+
+- Correction de la synchronisation des caméras NVR / Home Hub (#152626) : `syncNvrChannels()` n'appelle plus `eqLogic::byObjectIdEqLogicName()`, méthode absente du core Jeedom, qui faisait échouer la création des équipements avec `Call to undefined method eqLogic::byObjectIdEqLogicName()`. Les noms déjà utilisés dans l'objet parent (équipements désactivés inclus) sont désormais détectés via `eqLogic::byObjectId()`, avec suffixe `chN` en cas de collision
+
 01/12/2026
 
 - Compatibilité des dépendances Python 3.9 sous Debian 11 / Jeedom Smart (`resources/requirements.txt`, #152142, #152158) : ajout de marqueurs d'environnement PEP 508 afin d'installer `requests~=2.32.5` et `urllib3~=2.6.3` sous `Python < 3.10` tout en conservant `requests~=2.34.0` et `urllib3~=2.8.0` sous `Python >= 3.10` (Debian 12+), évitant l'échec `No matching distribution found for requests~=2.34.0` lors de l'installation ou mise à jour des dépendances sur Python 3.9
