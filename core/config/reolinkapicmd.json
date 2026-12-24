@@ -3162,7 +3162,6 @@
 			"type": "info",
 			"subtype": "binary",
 			"configuration": {
-				"payload": "{\"cmd\":\"CheckFirmware\"}",
 				"help": "Vérification ou mise à jour firmware. Commande d'état (lecture seule).",
 				"valuesHelp": "0 = Inactif / désactivé, 1 = Actif / activé"
 			},

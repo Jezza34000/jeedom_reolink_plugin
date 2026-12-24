@@ -4,6 +4,10 @@
 >
 >Pour rappel s'il n'y a pas d'information sur la mise à jour, c'est que celle-ci concerne uniquement de la mise à jour de documentation, de traduction ou de texte.
 
+# 24/12/2026
+
+- Fiabilité de l'indicateur **Caméras en ligne** dans **Analyse → Santé** (#152674) : la vérification firmware auprès de la caméra n'est plus mélangée au rafraîchissement périodique. Elle est envoyée seule, une fois par jour, et seulement si la caméra l'annonce. Un échec ne fait plus passer la caméra hors ligne
+
 # 23/12/2026
 
 - Correction de **Synchroniser les caméras du NVR** (#152626) : la création des équipements canaux n'échoue plus avec `Call to undefined method eqLogic::byObjectIdEqLogicName()`

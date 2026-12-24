@@ -1,5 +1,9 @@
 # Change log
 
+24/12/2026
+
+- Fiabilité de l'indicateur **Caméras en ligne** dans **Santé** (#152674) : `CheckFirmware` n'est plus envoyé dans les lots du rafraîchissement périodique ni dans la détection des capacités. La commande part seule, une fois par jour et sur action **Vérifier firmware**, uniquement si l'hôte annonce `upgrade.ver >= 2`. Un échec ou un délai dépassé (15 s) est journalisé en debug, sans mise en pause de l'hôte ni passage de `ChannelOnline` à `0`. La vérification GitHub des firmwares est inchangée
+
 23/12/2026
 
 - Correction de la synchronisation des caméras NVR / Home Hub (#152626) : `syncNvrChannels()` n'appelle plus `eqLogic::byObjectIdEqLogicName()`, méthode absente du core Jeedom, qui faisait échouer la création des équipements avec `Call to undefined method eqLogic::byObjectIdEqLogicName()`. Les noms déjà utilisés dans l'objet parent (équipements désactivés inclus) sont désormais détectés via `eqLogic::byObjectId()`, avec suffixe `chN` en cas de collision
