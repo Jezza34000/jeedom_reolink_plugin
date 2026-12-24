@@ -828,6 +828,63 @@ class reolinkAPI {
     return $data;
   }
 
+  public function checkFirmware() {
+    if (!$this->is_loggedin) {
+      log::add('reolink', 'debug', 'CheckFirmware ignoré : session absente');
+      return false;
+    }
+    if (class_exists('reolink') && reolink::shouldBlockHost($this->cnxtype, $this->ip, $this->port, $this->bypassCooldown)) {
+      log::add('reolink', 'debug', 'CheckFirmware ignoré (disjoncteur actif)');
+      return false;
+    }
+
+    if ($this->authmethod == 0) {
+      $authURL = 'token=' . ($this->token ?? '');
+    } else {
+      $authURL = 'user=' . $this->user . '&password=' . $this->password;
+    }
+    $payload = '[{"cmd":"CheckFirmware"}]';
+    $url = $this->cnxtype . '://' . $this->ip . ':' . $this->port . '/cgi-bin/api.cgi?cmd=CheckFirmware&' . $authURL;
+    $urldebug = preg_replace('/(password|token)=[^&\s]*/i', '$1=******', $url);
+    log::add('reolink', 'debug', 'CheckFirmware => ' . $urldebug);
+
+    $ch = curl_init();
+    curl_setopt($ch, CURLOPT_URL, $url);
+    curl_setopt($ch, CURLOPT_POST, 1);
+    curl_setopt($ch, CURLOPT_POSTFIELDS, $payload);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 3);
+    curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+    curl_setopt(
+      $ch,
+      CURLOPT_HTTPHEADER,
+      array(
+        'Content-Type: application/json',
+        'Content-Length: ' . strlen($payload)
+      )
+    );
+    $response = curl_exec($ch);
+    $httpcode = intval(curl_getinfo($ch, CURLINFO_HTTP_CODE));
+    $curlErr = curl_error($ch);
+    curl_close($ch);
+
+    if ($httpcode !== 200) {
+      $summary = self::summarizeHttpFailure($httpcode, $curlErr, is_string($response) ? substr($response, 0, 256) : '');
+      log::add('reolink', 'debug', 'CheckFirmware sans réponse (' . $summary . ')');
+      return false;
+    }
+
+    $data = json_decode($response, true);
+    if (!is_array($data) || !isset($data[0]['value']['newFirmware'])) {
+      $rsp = (is_array($data) && isset($data[0]['error']['rspCode'])) ? intval($data[0]['error']['rspCode']) : 0;
+      log::add('reolink', 'debug', 'CheckFirmware ignoré' . ($rsp !== 0 ? ' (rspCode ' . $rsp . ')' : ''));
+      return false;
+    }
+    return $data;
+  }
+
   public function formatApiError($item) {
     $rsp = intval($item['error']['rspCode'] ?? 0);
     $detail = trim(strval($item['error']['detail'] ?? ''));

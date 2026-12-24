@@ -1696,12 +1696,15 @@ class reolink extends eqLogic {
       }
     }
 
+    $upgradeNativeVer = intval($deviceAbility['upgrade']['ver'] ?? 0);
+
     // Firmware check ability: prefer upgrade, fallback supportRemoteUpgrade
     if ((!isset($deviceAbility['upgrade']) || intval($deviceAbility['upgrade']['permit'] ?? 0) === 0)
       && isset($deviceAbility['supportRemoteUpgrade'])
       && intval($deviceAbility['supportRemoteUpgrade']['permit'] ?? 0) > 0) {
       $deviceAbility['upgrade'] = $deviceAbility['supportRemoteUpgrade'];
     }
+    $deviceAbility['upgradeNativeVer'] = $upgradeNativeVer;
 
     // Doorbell visitor event ability (Doorbell WiFi / PoE / Battery)
     $modelStr = strval($camera->getConfiguration('model', ''));
@@ -2217,10 +2220,6 @@ class reolink extends eqLogic {
 
     // Prepare request with INFO needed
     $cmdarr = [];
-    $ipKey = strval($camcmd->getConfiguration('adresseip'));
-    $fwCacheKey = 'last_firmware_check_' . preg_replace('/[^a-zA-Z0-9_.-]/', '_', $ipKey);
-    $lastFwCheck = intval(config::byKey($fwCacheKey, __CLASS__, 0));
-    $skipCheckFirmware = ($lastFwCheck > 0 && (time() - $lastFwCheck) < 43200);
     foreach (reolinkCmd::byEqLogicId($id) as $cmd) {
       $payload = $cmd->getConfiguration('payload');
       if ($cmd->getType() == "info" && $payload != NULL) {
@@ -2229,7 +2228,7 @@ class reolink extends eqLogic {
         if (isset($unsupportedMap[$payload])) {
           continue;
         }
-        if ($skipCheckFirmware && strpos($payload, '"cmd":"CheckFirmware"') !== false) {
+        if (strpos($payload, '"cmd":"CheckFirmware"') !== false) {
           continue;
         }
         if ($isBatteryCam) {
@@ -2604,25 +2603,6 @@ class reolink extends eqLogic {
             $camcmd->checkAndUpdateCmd('SetManualRecordState', $json_data['value']['Rec']['enable'] ?? 0);
             break;
 
-          case reolinkAPI::CAM_CHECKFIRMWARE:
-            $cgiNewFw = intval($json_data['value']['newFirmware'] ?? 0);
-            if (self::isGithubFirmwareCheckEnabled()) {
-              try {
-                $ghFw = self::checkEquipmentFirmwareArchive($camcmd, null, true);
-                if (!empty($ghFw['updateAvailable'])) {
-                  $cgiNewFw = 1;
-                }
-              } catch (Exception $e) {
-                log::add('reolink', 'debug', 'CheckFirmware GitHub fallback ignoré : ' . $e->getMessage());
-              }
-            }
-            $camcmd->checkAndUpdateCmd('NewFirmwareState', $cgiNewFw);
-            $ipForFw = strval($camcmd->getConfiguration('adresseip'));
-            if ($ipForFw !== '') {
-              config::save('last_firmware_check_' . preg_replace('/[^a-zA-Z0-9_.-]/', '_', $ipForFw), time(), __CLASS__);
-            }
-            break;
-
           case reolinkAPI::CAM_GET_NTP:
             $camcmd->checkAndUpdateCmd('SetNtpEnableState', $json_data['value']['Ntp']['enable'] ?? 0);
             break;
@@ -2921,6 +2901,38 @@ class reolink extends eqLogic {
     return intval(config::byKey('check_fw_github', 'reolink', 1)) === 1;
   }
 
+  /**
+   * Ask the host whether Reolink reports a newer firmware.
+   * @return int|null 1 update available, 0 up to date, null if not queried or no answer
+   */
+  public static function queryCameraNewFirmware($camera) {
+    if (!is_object($camera) || !($camera instanceof reolink) || intval($camera->getIsEnable()) !== 1) {
+      return null;
+    }
+    if ($camera->isChannelChild()) {
+      return null;
+    }
+    if (strtolower(trim(strval($camera->getConfiguration('cnxtype', '')))) === 'baichuan') {
+      return null;
+    }
+    $flag = $camera->getConfiguration('fwOnlineCheck', '');
+    if ($flag !== '' && $flag !== null && intval($flag) === 0) {
+      return null;
+    }
+    if (!is_object($camera->getCmd(null, 'NewFirmwareState'))) {
+      return null;
+    }
+    $cnx = self::getReolinkConnection($camera->getId());
+    if (!is_object($cnx) || !$cnx->is_loggedin || !method_exists($cnx, 'checkFirmware')) {
+      return null;
+    }
+    $res = $cnx->checkFirmware();
+    if (!is_array($res) || !isset($res[0]['value']['newFirmware'])) {
+      return null;
+    }
+    return intval($res[0]['value']['newFirmware']) ? 1 : 0;
+  }
+
   public static function ensureGithubFirmwareCommands($camera) {
     if (!is_object($camera) || !($camera instanceof reolink) || intval($camera->getId()) <= 0) {
       return;
@@ -2940,9 +2952,6 @@ class reolink extends eqLogic {
       $newFwCmd->setIsVisible(($isChannel || $isBaichuanOnly) ? 0 : 1);
       $newFwCmd->setConfiguration('help', __('Indique si une mise à jour firmware officielle Reolink est disponible (0 = À jour, 1 = Mise à jour disponible).', __FILE__));
       $newFwCmd->setConfiguration('valuesHelp', __('0 = À jour, 1 = Mise à jour disponible', __FILE__));
-      if (!$isChannel && !$isBaichuanOnly) {
-        $newFwCmd->setConfiguration('payload', '{"cmd":"CheckFirmware"}');
-      }
       $newFwCmd->save();
     }
 
@@ -3117,19 +3126,36 @@ class reolink extends eqLogic {
 
   // Fonction exécutée automatiquement une fois par jour par Jeedom
   public static function cronDaily() {
-    if (!self::isGithubFirmwareCheckEnabled()) {
-      return;
-    }
-    try {
-      $report = self::checkAllFirmwareUpdates(null, true);
-      $updates = intval($report['updatesCount'] ?? 0);
-      if ($updates > 0) {
-        log::add('reolink', 'info', sprintf(__('Vérification quotidienne des firmwares Reolink : %d mise(s) à jour officielle(s) disponible(s)', __FILE__), $updates));
-      } else {
-        log::add('reolink', 'debug', __('Vérification quotidienne des firmwares Reolink : tous les équipements référencés sont à jour', __FILE__));
+    if (self::isGithubFirmwareCheckEnabled()) {
+      try {
+        $report = self::checkAllFirmwareUpdates(null, true);
+        $updates = intval($report['updatesCount'] ?? 0);
+        if ($updates > 0) {
+          log::add('reolink', 'info', sprintf(__('Vérification quotidienne des firmwares Reolink : %d mise(s) à jour officielle(s) disponible(s)', __FILE__), $updates));
+        } else {
+          log::add('reolink', 'debug', __('Vérification quotidienne des firmwares Reolink : tous les équipements référencés sont à jour', __FILE__));
+        }
+      } catch (Exception $e) {
+        log::add('reolink', 'warning', 'cronDaily firmware check : ' . $e->getMessage());
       }
-    } catch (Exception $e) {
-      log::add('reolink', 'warning', 'cronDaily firmware check : ' . $e->getMessage());
+    }
+
+    foreach (eqLogic::byType('reolink', true) as $eq) {
+      if (!is_object($eq) || $eq->isChannelChild()) {
+        continue;
+      }
+      if ($eq->hasBattery() && $eq->isBatterySleeping()) {
+        continue;
+      }
+      $cgi = self::queryCameraNewFirmware($eq);
+      if ($cgi === null) {
+        continue;
+      }
+      if ($cgi === 1) {
+        $eq->checkAndUpdateCmd('NewFirmwareState', 1);
+      } elseif (!self::isGithubFirmwareCheckEnabled() || strval($eq->getConfiguration('fwArchiveStatus', '')) !== 'update_available') {
+        $eq->checkAndUpdateCmd('NewFirmwareState', 0);
+      }
     }
   }
 
@@ -3913,10 +3939,12 @@ class reolink extends eqLogic {
           if (is_array($ab) && isset($ab[0]['value']['Ability'])) {
             $devAbilityReturn = $ab[0]['value']['Ability'];
             unset($devAbilityReturn['abilityChn']);
+            $upgradeNativeVer = intval($devAbilityReturn['upgrade']['ver'] ?? 0);
             if ((!isset($devAbilityReturn['upgrade']) || intval($devAbilityReturn['upgrade']['permit'] ?? 0) === 0)
               && isset($devAbilityReturn['supportRemoteUpgrade'])) {
               $devAbilityReturn['upgrade'] = $devAbilityReturn['supportRemoteUpgrade'];
             }
+            $devAbilityReturn['upgradeNativeVer'] = $upgradeNativeVer;
             $bcScene = reolinkBaichuan::fromEqLogic($camera);
             if (is_object($bcScene) && $bcScene->probeSceneSupport()) {
               $devAbilityReturn['scene'] = array('ver' => 1, 'permit' => 7);
@@ -3928,6 +3956,13 @@ class reolink extends eqLogic {
         log::add('reolink', 'debug', 'Erreur lors de l\'obtention des capacités hardware/software de la caméra (resync différé)');
         return false;
       }
+    }
+
+    if (!$camera->isChannelChild()) {
+      $fwVer = array_key_exists('upgradeNativeVer', $devAbilityReturn)
+        ? intval($devAbilityReturn['upgradeNativeVer'])
+        : intval($devAbilityReturn['upgrade']['ver'] ?? 0);
+      $camera->setConfiguration('fwOnlineCheck', $fwVer >= 2 ? 1 : 0);
     }
 
     $cnx = reolink::getReolinkConnection($id);
@@ -4917,17 +4952,7 @@ class reolinkCmd extends cmd {
           }
           break;
         }
-        $newFwVal = null;
-        $isBaichuanOnly = is_object($eqLogic) && (strtolower(trim(strval($eqLogic->getConfiguration('cnxtype', '')))) === 'baichuan');
-        if (is_object($eqLogic) && !$isBaichuanOnly && !$eqLogic->isChannelChild()) {
-          $camcnx = reolink::getReolinkConnection($EqId);
-          if (is_object($camcnx) && $camcnx->is_loggedin) {
-            $res = $camcnx->SendCMD('[{"cmd":"CheckFirmware"}]');
-            if (is_array($res) && isset($res[0]['value']['newFirmware'])) {
-              $newFwVal = intval($res[0]['value']['newFirmware']);
-            }
-          }
-        }
+        $newFwVal = reolink::queryCameraNewFirmware($eqLogic);
         if (is_object($eqLogic) && reolink::isGithubFirmwareCheckEnabled()) {
           try {
             $ghRes = reolink::checkEquipmentFirmwareArchive($eqLogic, null, true);
@@ -4942,10 +4967,6 @@ class reolinkCmd extends cmd {
         }
         if ($newFwVal !== null && is_object($eqLogic)) {
           $eqLogic->checkAndUpdateCmd('NewFirmwareState', $newFwVal);
-          $ipForFw = strval($eqLogic->getConfiguration('adresseip'));
-          if ($ipForFw !== '') {
-            config::save('last_firmware_check_' . preg_replace('/[^a-zA-Z0-9_.-]/', '_', $ipForFw), time(), 'reolink');
-          }
         }
         break;
       case 'UpgradeFirmware':
