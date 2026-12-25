@@ -1,5 +1,9 @@
 # Change log
 
+25/12/2026
+
+- Création des commandes NVR lorsque `GetAbility` renvoie `rspCode -12` (`getconfigfailed`) : nouvel essai CGI avec le canal, puis lecture des capacités via Baichuan (`cmd 199`) et, en dernier recours, sondes `Get*` déjà supportées par l'hôte. Les commandes (détection, lumière, alertes, etc.) ne restent plus bloquées en resynchronisation différée sur ce refus firmware
+
 24/12/2026
 
 - Fiabilité de l'indicateur **Caméras en ligne** dans **Santé** (#152674) : `CheckFirmware` n'est plus envoyé dans les lots du rafraîchissement périodique ni dans la détection des capacités. La commande part seule, une fois par jour et sur action **Vérifier firmware**, uniquement si l'hôte annonce `upgrade.ver >= 2`. Un échec ou un délai dépassé (15 s) est journalisé en debug, sans mise en pause de l'hôte ni passage de `ChannelOnline` à `0`. La vérification GitHub des firmwares est inchangée
