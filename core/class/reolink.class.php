@@ -65,6 +65,7 @@ class reolink extends eqLogic {
   // Leading underscore required: Jeedom utils::o2a() persists non-_ properties into eqLogic INSERT/UPDATE
   private static $_cnxByIp = array();
   private static $_inActionContext = false;
+  private static $_abilityFallbackUsed = false;
 
   public static function setActionContext($active) {
     $prev = self::$_inActionContext;
@@ -1557,6 +1558,333 @@ class reolink extends eqLogic {
     return array_keys($streams);
   }
 
+  private static function abilityPayloadOk($resp) {
+    return is_array($resp) && isset($resp[0]['value']['Ability']) && is_array($resp[0]['value']['Ability']);
+  }
+
+  private static function abilityRspCode($cnx) {
+    if (!is_object($cnx) || !is_array($cnx->lastResponseData) || !isset($cnx->lastResponseData[0]['error']['rspCode'])) {
+      return 0;
+    }
+    return intval($cnx->lastResponseData[0]['error']['rspCode']);
+  }
+
+  private static function abilityFlag($ver = 1, $permit = 6) {
+    return array('permit' => intval($permit), 'ver' => max(1, intval($ver)));
+  }
+
+  private static function abilityHas($ability, $key) {
+    if (!isset($ability[$key]) || !is_array($ability[$key])) {
+      return false;
+    }
+    if (intval($ability[$key]['permit'] ?? 0) == 0) {
+      return false;
+    }
+    if (array_key_exists('ver', $ability[$key]) && intval($ability[$key]['ver']) <= 0) {
+      return false;
+    }
+    return true;
+  }
+
+  private static function probeAbilityCmd($cnx, $payload) {
+    if (!is_object($cnx) || empty($cnx->is_loggedin)) {
+      return null;
+    }
+    $prevProbe = !empty($cnx->probeMode);
+    $cnx->probeMode = true;
+    $res = $cnx->SendCMD($payload);
+    $cnx->probeMode = $prevProbe;
+    $data = is_array($res) ? $res : $cnx->lastResponseData;
+    if (!is_array($data) || !isset($data[0]) || isset($data[0]['error']['rspCode'])) {
+      return null;
+    }
+    return $data[0];
+  }
+
+  private static function fetchAbilityViaBaichuan($camera, $channel) {
+    if (!is_object($camera) || !class_exists('reolinkBaichuanAdapter')) {
+      return false;
+    }
+    $host = trim(strval($camera->getConfiguration('adresseip', '')));
+    $user = trim(strval($camera->getConfiguration('login', 'admin')));
+    $pass = strval($camera->getConfiguration('password', ''));
+    if ($host === '' || $user === '' || $pass === '') {
+      return false;
+    }
+    $port = reolinkBaichuan::resolvePort($camera);
+    $adapter = new reolinkBaichuanAdapter(array(
+      'adresseIP' => $host,
+      'port' => $port,
+      'username' => $user,
+      'password' => $pass,
+      'cnxtype' => 'baichuan',
+      'bypassCooldown' => true,
+    ));
+    if (empty($adapter->is_loggedin)) {
+      return false;
+    }
+    $payload = json_encode(array(array(
+      'cmd' => 'GetAbility',
+      'param' => array(
+        'channel' => intval($channel),
+        'User' => array('userName' => $user),
+      ),
+    )));
+    $resp = $adapter->SendCMD($payload);
+    return self::abilityPayloadOk($resp) ? $resp : false;
+  }
+
+  private static function synthesizeAbilityFromProbes($camera, $cnx, $channel) {
+    if (!is_object($camera) || !is_object($cnx) || empty($cnx->is_loggedin)) {
+      return false;
+    }
+    $channel = intval($channel);
+    $chAb = array(
+      'alarmMd' => self::abilityFlag(),
+      'md' => self::abilityFlag(),
+      'isp' => self::abilityFlag(),
+      'image' => self::abilityFlag(),
+      'enc' => self::abilityFlag(),
+      'osd' => self::abilityFlag(),
+      'reboot' => self::abilityFlag(1, 7),
+      'p2p' => self::abilityFlag(),
+    );
+    $ai = self::probeAbilityCmd($cnx, '[{"cmd":"GetAiState","action":0,"param":{"channel":' . $channel . '}}]');
+    if (is_array($ai) && isset($ai['value']) && is_array($ai['value'])) {
+      $map = array(
+        'people' => 'supportAiPeople',
+        'vehicle' => 'supportAiVehicle',
+        'dog_cat' => 'supportAiDogCat',
+        'face' => 'supportAiFace',
+        'package' => 'supportAiPackage',
+      );
+      $anyAi = false;
+      foreach ($map as $aiKey => $abilityKey) {
+        $entry = $ai['value'][$aiKey] ?? null;
+        $supported = is_array($entry) ? (intval($entry['support'] ?? 0) === 1) : false;
+        $chAb[$abilityKey] = array('permit' => $supported ? 6 : 0, 'ver' => $supported ? 1 : 0);
+        $anyAi = $anyAi || $supported;
+      }
+      if ($anyAi) {
+        $chAb['supportAi'] = self::abilityFlag();
+        $chAb['supportAiSensitivity'] = self::abilityFlag();
+        $chAb['supportAiStayTime'] = self::abilityFlag();
+      }
+    }
+    $ptz = self::probeAbilityCmd($cnx, '[{"cmd":"GetPtzPreset","action":0,"param":{"channel":' . $channel . '}}]');
+    if (is_array($ptz)) {
+      $chAb['ptzCtrl'] = self::abilityFlag(1, 7);
+      $chAb['ptzPreset'] = self::abilityFlag(1, 7);
+      $chAb['supportZoom'] = self::abilityFlag();
+      $chAb['supportFocus'] = self::abilityFlag();
+    }
+    $mask = self::probeAbilityCmd($cnx, '[{"cmd":"GetMask","action":0,"param":{"channel":' . $channel . '}}]');
+    if (is_array($mask)) {
+      $chAb['mask'] = self::abilityFlag();
+    }
+    $white = self::probeAbilityCmd($cnx, '[{"cmd":"GetWhiteLed","action":0,"param":{"channel":' . $channel . '}}]');
+    if (is_array($white)) {
+      $chAb['floodLight'] = self::abilityFlag();
+      $chAb['supportFLswitch'] = self::abilityFlag();
+      $chAb['supportFLBrightness'] = self::abilityFlag();
+    }
+    $osd = self::probeAbilityCmd($cnx, '[{"cmd":"GetOsd","action":0,"param":{"channel":' . $channel . '}}]');
+    if (is_array($osd)) {
+      $chAb['osd'] = self::abilityFlag();
+      $chAb['waterMark'] = self::abilityFlag();
+    }
+    $audioAlarm = self::probeAbilityCmd($cnx, '[{"cmd":"GetAudioAlarmV20","action":0,"param":{"channel":' . $channel . '}}]');
+    if (is_array($audioAlarm)) {
+      $chAb['alarmAudio'] = self::abilityFlag();
+      $chAb['supportAudioAlarm'] = self::abilityFlag();
+      $chAb['supportBuzzer'] = self::abilityFlag();
+    }
+    if (isset($chAb['ptzCtrl']) || isset($chAb['supportZoom'])) {
+      $chAb['disableAutoFocus'] = self::abilityFlag(1, 7);
+    }
+    foreach (array(
+      'push' => '{"cmd":"GetPushV20","action":0,"param":{"channel":' . $channel . '}}',
+      'email' => '{"cmd":"GetEmailV20","action":0,"param":{"channel":' . $channel . '}}',
+      'ftp' => '{"cmd":"GetFtpV20","action":0,"param":{"channel":' . $channel . '}}',
+      'sdCard' => '{"cmd":"GetRecV20","action":0,"param":{"channel":' . $channel . '}}',
+    ) as $key => $payload) {
+      if (is_array(self::probeAbilityCmd($cnx, '[' . $payload . ']'))) {
+        $chAb[$key] = self::abilityFlag();
+      }
+    }
+    if (self::abilityHas($chAb, 'sdCard')) {
+      $chAb['supportRecordEnable'] = self::abilityFlag();
+    }
+    if (self::abilityHas($chAb, 'push')) {
+      $chAb['supportPushInterval'] = self::abilityFlag();
+    }
+    $ability = $chAb;
+    $ability['abilityChn'] = array($channel => $chAb);
+    return array(array(
+      'cmd' => 'GetAbility',
+      'code' => 0,
+      'value' => array('Ability' => $ability),
+    ));
+  }
+
+  public static function fetchAbilityResponse($camera, $cnx) {
+    self::$_abilityFallbackUsed = false;
+    if (!is_object($camera) || !is_object($cnx) || empty($cnx->is_loggedin)) {
+      return false;
+    }
+    $username = trim(strval($camera->getConfiguration('login', 'admin')));
+    if ($username === '') {
+      $username = 'admin';
+    }
+    $channel = intval($camera->getChannel());
+    $userJson = json_encode($username);
+    $payload = '[{"cmd":"GetAbility","param":{"User":{"userName":' . $userJson . '}}}]';
+    $resp = $cnx->SendCMD($payload);
+    if (self::abilityPayloadOk($resp)) {
+      return $resp;
+    }
+
+    $rsp = self::abilityRspCode($cnx);
+    log::add('reolink', 'debug', 'GetAbility CGI en échec (rspCode ' . $rsp . '), tentative de repli');
+
+    if (!$camera->isNvrParent()) {
+      $retry = '[{"cmd":"GetAbility","action":0,"param":{"channel":' . $channel . ',"User":{"userName":' . $userJson . '}}}]';
+      $resp = $cnx->SendCMD($retry);
+      if (self::abilityPayloadOk($resp)) {
+        log::add('reolink', 'info', 'GetAbility obtenu avec le canal ' . $channel);
+        return $resp;
+      }
+    }
+
+    $bc = self::fetchAbilityViaBaichuan($camera, $channel);
+    if (self::abilityPayloadOk($bc)) {
+      self::$_abilityFallbackUsed = true;
+      log::add('reolink', 'info', 'GetAbility CGI indisponible, capacités lues via Baichuan (canal ' . $channel . ')');
+      return $bc;
+    }
+
+    if (!$camera->isNvrParent()) {
+      $synth = self::synthesizeAbilityFromProbes($camera, $cnx, $channel);
+      if (self::abilityPayloadOk($synth)) {
+        self::$_abilityFallbackUsed = true;
+        log::add('reolink', 'info', 'GetAbility CGI/Baichuan indisponible, capacités déduites par sondes (canal ' . $channel . ')');
+        return $synth;
+      }
+    } else {
+      $host = self::synthesizeHostAbilityFromProbes($camera, $cnx);
+      if (self::abilityPayloadOk($host)) {
+        self::$_abilityFallbackUsed = true;
+        log::add('reolink', 'info', 'GetAbility NVR indisponible, capacités hôte déduites par sondes');
+        return $host;
+      }
+    }
+    return false;
+  }
+
+  private static function synthesizeHostAbilityFromProbes($camera, $cnx) {
+    $host = array(
+      'reboot' => self::abilityFlag(1, 1),
+      'p2p' => self::abilityFlag(),
+    );
+    $probes = array(
+      'ntp' => '[{"cmd":"GetNtp","action":0,"param":{}}]',
+      'autoMaint' => '[{"cmd":"GetAutoMaint","action":0,"param":{}}]',
+      'upnp' => '[{"cmd":"GetUpnp","action":0,"param":{}}]',
+      'performance' => '[{"cmd":"GetPerformance","action":0,"param":{}}]',
+      'sdCard' => '[{"cmd":"GetHddInfo","action":0,"param":{}}]',
+      'p2p' => '[{"cmd":"GetP2p","action":0,"param":{}}]',
+    );
+    foreach ($probes as $key => $payload) {
+      if (is_array(self::probeAbilityCmd($cnx, $payload))) {
+        $host[$key] = ($key === 'performance') ? self::abilityFlag(1, 4) : self::abilityFlag();
+      }
+    }
+    $buzzer = self::probeAbilityCmd($cnx, '[{"cmd":"GetBuzzerAlarmV20","action":0,"param":{"channel":0}}]');
+    if (is_array($buzzer)) {
+      $host['supportBuzzerEnable'] = self::abilityFlag();
+      $host['supportBuzzer'] = self::abilityFlag();
+    }
+    $host['upgrade'] = self::abilityFlag(1, 1);
+    $host['upgradeNativeVer'] = 0;
+    return array(array(
+      'cmd' => 'GetAbility',
+      'code' => 0,
+      'value' => array('Ability' => $host),
+    ));
+  }
+
+  private static function completeMissingAbilities($camera, $cnx, $ability, $channel) {
+    if (!is_array($ability)) {
+      return $ability;
+    }
+    $channel = intval($channel);
+    $sleeping = is_object($camera) && $camera->hasBattery() && $camera->isBatterySleeping();
+
+    $anyAi = self::abilityHas($ability, 'supportAi')
+      || self::abilityHas($ability, 'supportAiPeople')
+      || self::abilityHas($ability, 'supportAiVehicle')
+      || self::abilityHas($ability, 'supportAiDogCat')
+      || self::abilityHas($ability, 'supportAiFace')
+      || self::abilityHas($ability, 'supportAiPackage');
+    if ($anyAi) {
+      if (!self::abilityHas($ability, 'supportAiSensitivity')) {
+        $ability['supportAiSensitivity'] = self::abilityFlag();
+      }
+      if (!self::abilityHas($ability, 'supportAiStayTime')) {
+        $ability['supportAiStayTime'] = self::abilityFlag();
+      }
+    }
+    if (self::abilityHas($ability, 'floodLight') || self::abilityHas($ability, 'supportFLswitch')) {
+      if (!self::abilityHas($ability, 'floodLight')) {
+        $ability['floodLight'] = self::abilityFlag();
+      }
+      if (!self::abilityHas($ability, 'supportFLswitch')) {
+        $ability['supportFLswitch'] = self::abilityFlag();
+      }
+      if (!self::abilityHas($ability, 'supportFLBrightness')) {
+        $ability['supportFLBrightness'] = self::abilityFlag();
+      }
+    }
+    if (self::abilityHas($ability, 'push') && !self::abilityHas($ability, 'supportPushInterval')) {
+      $ability['supportPushInterval'] = self::abilityFlag();
+    }
+    if ((self::abilityHas($ability, 'supportZoom') || self::abilityHas($ability, 'ptzCtrl'))
+      && !self::abilityHas($ability, 'disableAutoFocus')) {
+      $ability['disableAutoFocus'] = self::abilityFlag(1, 7);
+    }
+    if (self::abilityHas($ability, 'sdCard') && !self::abilityHas($ability, 'supportRecordEnable')) {
+      $ability['supportRecordEnable'] = self::abilityFlag();
+    }
+    if ((self::abilityHas($ability, 'alarmAudio') || self::abilityHas($ability, 'supportAudioAlarm'))
+      && !self::abilityHas($ability, 'supportBuzzer')) {
+      $ability['supportBuzzer'] = self::abilityFlag();
+    }
+
+    if ($sleeping || !is_object($cnx) || empty($cnx->is_loggedin)) {
+      return $ability;
+    }
+    if (!self::abilityHas($ability, 'mask')) {
+      if (is_array(self::probeAbilityCmd($cnx, '[{"cmd":"GetMask","action":0,"param":{"channel":' . $channel . '}}]'))) {
+        $ability['mask'] = self::abilityFlag();
+      }
+    }
+    if (!self::abilityHas($ability, 'waterMark')) {
+      $osd = self::probeAbilityCmd($cnx, '[{"cmd":"GetOsd","action":0,"param":{"channel":' . $channel . '}}]');
+      if (is_array($osd) && isset($osd['value']['Osd']['watermark'])) {
+        $ability['waterMark'] = self::abilityFlag();
+      } elseif (is_array($osd)) {
+        $ability['waterMark'] = self::abilityFlag();
+      }
+    }
+    if (!self::abilityHas($ability, 'supportBuzzer')) {
+      if (is_array(self::probeAbilityCmd($cnx, '[{"cmd":"GetAudioAlarmV20","action":0,"param":{"channel":' . $channel . '}}]'))) {
+        $ability['supportBuzzer'] = self::abilityFlag();
+        $ability['supportBuzzerEnable'] = self::abilityFlag();
+      }
+    }
+    return $ability;
+  }
+
   public static function GetCamAbility($id) {
     log::add('reolink', 'debug', 'Interrogation de la caméra sur ses capacités hardware/software...');
     $camera = reolink::byId($id, 'reolink');
@@ -1582,7 +1910,7 @@ class reolink extends eqLogic {
     }
     $channel = $camera->getChannel();
 
-    $deviceAbility = $reolinkConn->SendCMD('[{"cmd":"GetAbility","param":{"User":{"userName":"' . $username . '"}}}]');
+    $deviceAbility = reolink::fetchAbilityResponse($camera, $reolinkConn);
     if (!is_array($deviceAbility) || !isset($deviceAbility[0]['value']['Ability'])) {
       log::add('reolink', 'error', 'GetAbility : réponse invalide');
       return false;
@@ -1719,6 +2047,10 @@ class reolink extends eqLogic {
     }
     if (!isset($deviceAbility['ispBackLight']) && isset($deviceAbility['isp'])) {
       $deviceAbility['ispBackLight'] = $deviceAbility['isp'];
+    }
+
+    if (self::$_abilityFallbackUsed) {
+      $deviceAbility = self::completeMissingAbilities($camera, $reolinkConn, $deviceAbility, $channel);
     }
 
     log::add('reolink', 'debug', 'GetAbility à récupérer : ' . count($deviceAbility) . ' items (canal ' . $channel . ')');
@@ -3935,10 +4267,13 @@ class reolink extends eqLogic {
       if ($camera->isNvrParent()) {
         $cnxTmp = reolink::getReolinkConnection($id);
         if (is_object($cnxTmp) && $cnxTmp->is_loggedin) {
-          $ab = $cnxTmp->SendCMD('[{"cmd":"GetAbility","param":{"User":{"userName":"' . $camera->getConfiguration('login', 'admin') . '"}}}]');
+          $ab = reolink::fetchAbilityResponse($camera, $cnxTmp);
           if (is_array($ab) && isset($ab[0]['value']['Ability'])) {
             $devAbilityReturn = $ab[0]['value']['Ability'];
             unset($devAbilityReturn['abilityChn']);
+            if (self::$_abilityFallbackUsed) {
+              $devAbilityReturn = self::completeMissingAbilities($camera, $cnxTmp, $devAbilityReturn, 0);
+            }
             $upgradeNativeVer = intval($devAbilityReturn['upgrade']['ver'] ?? 0);
             if ((!isset($devAbilityReturn['upgrade']) || intval($devAbilityReturn['upgrade']['permit'] ?? 0) === 0)
               && isset($devAbilityReturn['supportRemoteUpgrade'])) {

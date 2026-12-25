@@ -4,6 +4,10 @@
 >
 >Pour rappel s'il n'y a pas d'information sur la mise à jour, c'est que celle-ci concerne uniquement de la mise à jour de documentation, de traduction ou de texte.
 
+# 25/12/2026
+
+- Création des commandes sur les caméras NVR : si `GetAbility` est refusé par le firmware (`rspCode -12`), le plugin relit les capacités via Baichuan ou des sondes CGI, au lieu d'interrompre la synchronisation
+
 # 24/12/2026
 
 - Fiabilité de l'indicateur **Caméras en ligne** dans **Analyse → Santé** (#152674) : la vérification firmware auprès de la caméra n'est plus mélangée au rafraîchissement périodique. Elle est envoyée seule, une fois par jour, et seulement si la caméra l'annonce. Un échec ne fait plus passer la caméra hors ligne
